@@ -4,7 +4,9 @@
 # Features capture level, robust growth slope (spike day excluded), growth
 # projections under decaying slopes, favorites/session quality, age/new-launch
 # effects, spike shape, and the platform drift estimated from established
-# games (which also drives abstention in dead weeks and the pick count).
+# games. Dead-week abstention uses a combined detector over several drift
+# estimators plus the breakout probabilities, and the pick count is the
+# rounded expected number of breakouts (the sum of those probabilities).
 # Reads *.in from MAKEFUN_INPUT_DIR (default /input), writes *.out to
 # MAKEFUN_OUTPUT_DIR (default /output). Stdlib only, deterministic.
 import glob
@@ -111,10 +113,41 @@ def feats(g, drift):
     ]
 
 
+def dead_week_score(games, est_slopes, drift, probs):
+    """How dead this week looks, averaging seven standardised signals.
+
+    A single drift estimate is noisy: a week where nothing breaks out can
+    still show a middling median slope among established games. So pool
+    several views of the same platform-wide trend -- the established games'
+    median, mean and winsorised-mean slope, the median slope of every game
+    at least two weeks old, and the share of established games still
+    growing -- together with the model's own breakout probabilities (their
+    sum and the largest one). Each signal is centred on the midpoint
+    between the practice set's dead-week and quiet-week means and scaled
+    by half that gap, so a positive term leans dead and a negative term
+    leans alive; the average is the score.
+    """
+    older = [slope_of(g["daily_visits"]) for g in games
+             if g["days_since_release"] >= 14]
+    signals = [
+        (drift, -0.0150, 0.0074),
+        (statistics.mean(est_slopes) if est_slopes else 0.0, -0.0047, 0.0086),
+        (statistics.mean([max(-0.08, min(0.08, s)) for s in est_slopes])
+         if est_slopes else 0.0, -0.0094, 0.0078),
+        (statistics.median(older) if older else 0.0, -0.0137, 0.0064),
+        (sum(1 for s in est_slopes if s > 0) / len(est_slopes)
+         if est_slopes else 0.0, 0.248, 0.10),
+        (sum(probs), 2.2, 0.65),
+        (max(probs) if probs else 0.0, 0.27, 0.10),
+    ]
+    return sum((mid - value) / scale for value, mid, scale in signals) / len(signals)
+
+
 def predict(games):
     est = [g for g in games
            if g["visits"] >= 25000 and g["days_since_release"] >= 30]
-    drift = statistics.median([slope_of(g["daily_visits"]) for g in est]) if est else 0.0
+    est_slopes = [slope_of(g["daily_visits"]) for g in est]
+    drift = statistics.median(est_slopes) if est_slopes else 0.0
     elig = [g for g in games if g["visits"] < 25000]
     if not elig:
         return []
@@ -134,30 +167,15 @@ def predict(games):
     ranked = sorted(rows, key=lambda r: (-(0.7 * r[1] + 0.3 * r[2]), r[0]))
     if len(games) < 50:  # brief's tiny example: name the one rising game
         return [ranked[0][0]]
-    if drift < -0.015:  # dead week: nothing breaks out, abstain
-        return []
-    # Expected breakout count from platform drift, then pick count that
-    # maximises expected DCG-style score under the logistic probabilities.
-    pts = [(-0.022, 0.0), (-0.010, 3.0), (0.001, 5.5), (0.026, 15.0)]
-    if drift <= pts[0][0]:
-        expected = 0.0
-    elif drift >= pts[-1][0]:
-        expected = 15.0
-    else:
-        expected = 15.0
-        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
-            if x0 <= drift <= x1:
-                expected = y0 + (y1 - y0) * (drift - x0) / (x1 - x0)
-    by_prob = sorted(rows, key=lambda r: -r[3])
-    probs = [by_prob[i][3] if i < len(by_prob) else 0.0 for i in range(10)]
-    weights = [1 / math.log2(i + 2) for i in range(10)]
-    best_k, best_val = 1, -1.0
-    for k in range(1, 11):
-        den = sum(weights[:max(k, min(10, round(expected)))])
-        val = sum(probs[i] * weights[i] for i in range(k)) / den
-        if val > best_val:
-            best_k, best_val = k, val
-    return [r[0] for r in ranked[:best_k]]
+    probs = [r[3] for r in rows]
+    if dead_week_score(games, est_slopes, drift, probs) > 0.2:
+        return []  # dead week: nothing breaks out, abstain
+    # List about as many games as are expected to break out. The summed
+    # breakout probabilities estimate that count directly; listing far
+    # more than it only dilutes the score in quiet weeks, and listing far
+    # fewer wastes likely hits in busy ones.
+    k = max(1, min(10, round(sum(probs))))
+    return [r[0] for r in ranked[:k]]
 
 
 def main():

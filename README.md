@@ -20,12 +20,26 @@ a logistic breakout classifier blended with a ridge regressor on log
   with growth and new-launch status;
 - spike shape (peak vs typical day, last day vs peak, residual noise);
 - platform drift, estimated as the median growth slope of established
-  games. Drift separates dead weeks (abstain with an empty list) from
-  quiet, normal and viral weeks, and sets the expected breakout count
-  used to choose how many picks to list by expected DCG-style score.
+  games, as one of the model's features.
 
-Leave-one-snapshot-out on the practice set: mean score about 0.70,
-including empty lists on all three no-breakout weeks.
+Two decisions sit on top of the ranking. First, whether to abstain:
+some weeks nothing breaks out at all, and then an empty list is the
+right answer. No single drift estimate identifies those weeks reliably,
+so the entry averages seven standardised signals — the established
+games' median, mean and winsorised-mean slope, the median slope of all
+games at least two weeks old, the share of established games still
+growing, and the sum and maximum of the model's breakout probabilities
+— each centred between the practice set's dead-week and quiet-week
+means. If the average leans clearly dead, it returns an empty list.
+Second, how many picks to list: the summed breakout probabilities are
+the expected number of breakouts, so it lists that many games, rounded
+and clamped to between 1 and 10, rather than padding quiet weeks with
+long shots that only dilute the score.
+
+On the practice set this keeps empty lists on all three no-breakout
+weeks, and in bootstrap validation that perturbs each snapshot's
+platform drift it scores consistently above the earlier single-drift
+abstention rule and drift-mapped pick count.
 
 ## Run it
 
